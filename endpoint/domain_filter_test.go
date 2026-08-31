@@ -25,6 +25,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"sigs.k8s.io/external-dns/internal/idna"
 )
 
 type domainFilterTest struct {
@@ -1373,5 +1375,38 @@ func TestRegexDomainFilterZoneNames(t *testing.T) {
 				tt.assertions(t, domain+".", df.Match(domain+"."))
 			}
 		})
+	}
+}
+
+// The fast path in normalizeDomain must be indistinguishable from the IDNA profile.
+// Widening isCanonicalASCIIDomain without checking this is how it breaks silently.
+func FuzzNormalizeDomainMatchesIDNAProfile(f *testing.F) {
+	seeds := []string{
+		"", ".", "example.com", "example.com.", "foo.bar.example.com",
+		"*.example.com", "_dmarc.example.com", "a-b.example.com",
+		"EXAMPLE.com", "ExAmPlE.CoM.", " example.com ",
+		"xn--bcher-kva.example.com", "bücher.example.com", "中国.example.com",
+		"foo..bar", "-a.com", "a..", "xn--", "XN--BCHER-KVA.com",
+		"straße.example.com", "İ.example.com", "‍.example.com",
+	}
+	for _, s := range seeds {
+		f.Add(s)
+	}
+
+	f.Fuzz(func(t *testing.T, domain string) {
+		want, _ := idna.Profile.ToUnicode(strings.TrimSuffix(domain, "."))
+		assert.Equal(t, want, normalizeDomain(domain), "fast path diverged from the IDNA profile for %q", domain)
+	})
+}
+
+func TestIsCanonicalASCIIDomain(t *testing.T) {
+	canonical := []string{"", "example.com", "a-b_c.example.com", "*.example.com", "1.2.3.4"}
+	notCanonical := []string{"Example.com", "bücher.example.com", "xn--bcher-kva.com", "a b.com", "a/b.com", "a:b.com"}
+
+	for _, d := range canonical {
+		assert.True(t, isCanonicalASCIIDomain(d), "%q should take the fast path", d)
+	}
+	for _, d := range notCanonical {
+		assert.False(t, isCanonicalASCIIDomain(d), "%q should fall through to the IDNA profile", d)
 	}
 }
